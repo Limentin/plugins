@@ -1,0 +1,17 @@
+[package]
+name = "grpc-web"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+base64.workspace = true
+limentin-plugin.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

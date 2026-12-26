@@ -1,0 +1,169 @@
+// The contract between Limentin and its plugins. A plugin is a WebAssembly component that
+// implements the world `plugin`.
+//
+// The gateway calls `start` once for every copy of the plugin that it makes. A copy takes care of
+// one request (or one TCP connection) at a time: `begin` says that a new one begins, and then come
+// the steps that `start` asked for. Nothing that a plugin keeps in its own memory is shared between
+// copies, or safe from the end of a copy. For that there are tables.
+//
+// The major number changes when an old plugin could no longer run.
+package limentin:plugin@1.0.0;
+
+interface types {
+  type headers = list<tuple<string, list<u8>>>;
+
+  /// The steps in which a plugin takes part. It isn't called for any other one.
+  flags steps {
+    /// `on-request`: before the backend gets the request.
+    request,
+    /// `on-request-body` and `on-request-end`: for each piece of the body on its way.
+    request-body,
+    /// `on-answer`: before the client gets the answer.
+    answer,
+    /// `on-answer-body` and `on-answer-end`.
+    answer-body,
+    /// `on-message`: for text messages of a WebSocket.
+    text-messages,
+    /// `on-message`: for binary messages of a WebSocket.
+    binary-messages,
+    /// `on-bytes`: for a TCP connection.
+    bytes,
+  }
+
+  record reply {
+    status: u16,
+    headers: headers,
+    body: list<u8>,
+  }
+
+  /// What comes after a step.
+  variant next {
+    go-on,
+    /// Goes on too, but without any other step for this plugin. What it doesn't need to see costs
+    /// nothing then.
+    leave,
+    /// The client gets this instead.
+    answer(reply),
+  }
+
+  /// What becomes of a piece of a body, a message or some bytes.
+  variant change {
+    keep,
+    /// Nothing at all takes a message out.
+    replace(list<u8>),
+    /// Breaks the body or the connection off.
+    stop(string),
+  }
+
+  record body {
+    bytes: list<u8>,
+    /// Headers that come after the body. gRPC says there how a call went.
+    trailers: headers,
+  }
+
+  enum side {
+    client,
+    server,
+  }
+}
+
+/// The request in `on-request`, the answer in `on-answer`. Changes count at once. In any other step
+/// there is nothing here.
+interface message {
+  use types.{headers, body};
+
+  /// `GET` and so on, also while the answer is here.
+  method: func() -> string;
+  set-method: func(method: string) -> result<_, string>;
+  /// With the query.
+  path: func() -> string;
+  set-path: func(path: string) -> result<_, string>;
+  /// 0 for a request.
+  status: func() -> u16;
+  set-status: func(status: u16) -> result<_, string>;
+
+  /// The first one with this name.
+  header: func(name: string) -> option<list<u8>>;
+  all-headers: func() -> headers;
+  /// Instead of all others with this name.
+  set-header: func(name: string, value: list<u8>) -> result<_, string>;
+  add-header: func(name: string, value: list<u8>) -> result<_, string>;
+  remove-header: func(name: string);
+
+  /// Waits for the whole body. It still goes on its way, unless `set-body` changes it. An error if
+  /// it has more than `most` bytes; then it goes on as if nobody had asked.
+  read-body: func(most: u32) -> result<body, string>;
+  set-body: func(body: body);
+
+  /// Another pool than the one of the route. The config has to allow it.
+  choose-pool: func(name: string) -> result<_, string>;
+}
+
+/// What the gateway does for a plugin.
+interface gateway {
+  use types.{headers, reply};
+
+  enum level {
+    info,
+    warning,
+    error,
+  }
+
+  /// A line in the log of the gateway.
+  log: func(level: level, text: string);
+
+  /// Something that the config lets the plugin know, such as the address of the client. `none` if
+  /// the config has no such fact, or there is none for this request.
+  fact: func(name: string) -> option<string>;
+
+  /// What is in a file that the config names for the plugin.
+  file: func(name: string) -> option<list<u8>>;
+
+  /// Adds to a counter that the metrics show.
+  count: func(name: string, more: u64);
+
+  record outgoing {
+    method: string,
+    /// With the query.
+    path: string,
+    headers: headers,
+    body: list<u8>,
+  }
+
+  /// Asks a server of a pool, which the config has to allow, and waits for the answer.
+  call: func(pool: string, request: outgoing) -> result<reply, string>;
+}
+
+/// One table for each plugin, which all of its copies share. It outlives a new config and a new
+/// version of the plugin, but not the gateway. When it is full, old entries go first.
+interface table {
+  get: func(key: string) -> option<list<u8>>;
+  /// 0 milliseconds: without an end.
+  set: func(key: string, value: list<u8>, milliseconds: u32) -> result<_, string>;
+  /// Adds to a number, which begins at 0, and returns it. The time only counts for a new entry.
+  add: func(key: string, more: s64, milliseconds: u32) -> result<s64, string>;
+  remove: func(key: string);
+}
+
+world plugin {
+  use types.{steps, headers, next, change, body, side};
+  import message;
+  import gateway;
+  import table;
+
+  /// Gets the settings of the config as JSON, and says which steps the plugin wants.
+  export start: func(settings: string) -> result<steps, string>;
+  export begin: func();
+
+  export on-request: func() -> next;
+  export on-request-body: func(piece: list<u8>) -> change;
+  /// After the last piece, with the trailers. Returns what still follows.
+  export on-request-end: func(trailers: headers) -> body;
+
+  export on-answer: func() -> next;
+  export on-answer-body: func(piece: list<u8>) -> change;
+  export on-answer-end: func(trailers: headers) -> body;
+
+  export on-message: func(by: side, is-text: bool, message: list<u8>) -> change;
+  export on-bytes: func(by: side, piece: list<u8>) -> change;
+}

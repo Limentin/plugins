@@ -1,0 +1,5 @@
+# Tests may stop on `expect("why")`, a failed index or a panic. `unwrap()` stays refused there
+# too, as in MarketBeast: a failing test must say what it expected.
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true
