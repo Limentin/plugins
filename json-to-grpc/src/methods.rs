@@ -168,11 +168,7 @@ impl Call {
     };
     // With `*`, everything is in the body already.
     if self.body != "*" {
-      for pair in query.split('&').filter(|pair| !pair.is_empty()) {
-        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-        let text = |text: &str| decode(text.replace('+', " ").as_bytes());
-        put(&mut all, &input, &text(name), text(value))?;
-      }
+      put_query(&mut all, &input, query)?;
     }
     for (name, value) in &self.fields {
       put(&mut all, &input, name, value.clone())?;
@@ -181,6 +177,27 @@ impl Call {
     let message = message.map_err(|error| wrong(error.to_string()))?;
     Ok(message.encode_to_vec())
   }
+}
+
+/// Of a name such as `item.id`. No message is that deep, and each one is a call inside a call.
+const MOST_STEPS: usize = 32;
+
+/// Sets the fields that a query names.
+fn put_query(
+  all: &mut Map<String, Json>,
+  message: &MessageDescriptor,
+  query: &str,
+) -> Result<(), Status> {
+  for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+    let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+    let text = |text: &str| decode(text.replace('+', " ").as_bytes());
+    let name = text(name);
+    if name.split('.').count() > MOST_STEPS {
+      return Err(wrong("a name in the query has too many parts"));
+    }
+    put(all, message, &name, text(value))?;
+  }
+  Ok(())
 }
 
 /// Sets a field such as `item.id` to a value that came as text.
@@ -311,6 +328,49 @@ mod tests {
       let status = sent(http, path, body).expect_err(path);
       assert_eq!(status.code, 3, "{path}");
     }
+  }
+
+  #[test]
+  fn a_name_in_a_query_has_an_end() {
+    // A message that can hold another one of its kind, as filters and trees do.
+    use prost_reflect::prost_types::field_descriptor_proto::{Label, Type};
+    use prost_reflect::prost_types::{
+      DescriptorProto, FieldDescriptorProto, FileDescriptorProto, FileDescriptorSet,
+    };
+    let field = |name: &str, number, kind: Type, of: Option<&str>| FieldDescriptorProto {
+      name: Some(name.to_owned()),
+      number: Some(number),
+      label: Some(Label::Optional.into()),
+      r#type: Some(kind.into()),
+      type_name: of.map(str::to_owned),
+      ..Default::default()
+    };
+    let tree = DescriptorProto {
+      name: Some("Tree".to_owned()),
+      field: vec![
+        field("in", 1, Type::Message, Some(".Tree")),
+        field("id", 2, Type::String, None),
+      ],
+      ..Default::default()
+    };
+    let file = FileDescriptorProto {
+      name: Some("tree.proto".to_owned()),
+      syntax: Some("proto3".to_owned()),
+      message_type: vec![tree],
+      ..Default::default()
+    };
+    let pool = DescriptorPool::from_file_descriptor_set(FileDescriptorSet { file: vec![file] });
+    let tree = pool
+      .expect("a file")
+      .get_message_by_name("Tree")
+      .expect("a tree");
+    let put_deep = |steps: usize| {
+      let name = format!("{}id", "in.".repeat(steps - 1));
+      put_query(&mut Map::new(), &tree, &format!("{name}=1"))
+    };
+    put_deep(MOST_STEPS).expect("deep enough for everybody");
+    assert_eq!(put_deep(MOST_STEPS + 1).expect_err("too deep").code, 3);
+    assert_eq!(put_deep(100_000).expect_err("too deep").code, 3);
   }
 
   #[test]
