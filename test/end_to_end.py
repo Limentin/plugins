@@ -42,6 +42,11 @@ routes = [
   {{ path = "/", pool = "shop", rules = [{{ plugin = ["grpc-web", "json-to-grpc"] }}] }},
 ]
 
+# gRPC comes without TLS here.
+[[listeners]]
+address = "127.0.0.1:{gateway}"
+http2 = true
+
 [[pools]]
 name = "web"
 servers = ["127.0.0.1:{web}"]
