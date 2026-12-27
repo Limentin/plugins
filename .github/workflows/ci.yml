@@ -16,7 +16,7 @@ jobs:
   # The one required check.
   ci-gate:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
         with: { path: plugins }
@@ -29,8 +29,10 @@ jobs:
           ssh-key: ${{ secrets.ENGINE_DEPLOY_KEY }}
       - run: rustup toolchain install
         working-directory: plugins
+      # Without the slow last part of a release: nobody measures speed here.
       - run: cargo build --release --locked
         working-directory: engine
+        env: { CARGO_PROFILE_RELEASE_LTO: "off", CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16 }
       - run: python3 -m venv venv && venv/bin/pip install grpcio protobuf
       - run: PYTHON=../venv/bin/python ./check.sh
         working-directory: plugins
