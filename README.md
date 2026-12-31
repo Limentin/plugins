@@ -77,3 +77,7 @@ file = "hello.wasm"
 - **Pieces are cut anywhere,** also in the middle of a word or a letter. Tests should cut them at every place, as those of `replace-text` do.
 - **`Visit` is for one request.** What the plugin itself holds is the same for all requests of a copy, and there are many copies. What they share goes into `table`.
 - **Text can only be replaced in answers that aren't packed.** `replace-text` asks the server for that.
+
+## Licence
+
+[Apache 2.0](LICENSE)
